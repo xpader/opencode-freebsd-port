@@ -22,15 +22,15 @@ CACHE=${CACHE:-$ROOT/distfiles/bun-cache}
 STAMPS=$WORK/.stamps
 
 # Pinned sources.
-OPENCODE_TAG=v2.4.1
-OPENTUI_REV=ff939592dc7bd102a4665bf340c4960b868b306b # v0.9.4
+OPENCODE_TAG=v2.4.4
+OPENTUI_REV=00c3a441dd50ce33660f73e7515cfabe744bdb0b # v0.9.12
 FFF_REV=459ebcdbdba094843fe5339a1a7f7dae4ced2d82     # v0.10.5
 GHOSTTY_REV=ab0b9da9e88fcb4b0533a1854e84628f663930af
-OPENTUI_VERSION=0.9.4
+OPENTUI_VERSION=0.9.12
 FFF_VERSION=0.10.5
 OPENCODE_VERSION=${OPENCODE_TAG#v}
 
-# OpenTUI 0.9.4 requires zig 0.17.1 (minimum_zig_version in build.zig.zon).
+# OpenTUI 0.9.x requires zig 0.17.1 (minimum_zig_version in build.zig.zon).
 # The FreeBSD port patches that minimum down to 0.17.0 because the ports tree
 # ships 0.17.0; this machine has 0.17.1, so use the real requirement and carry
 # no compat patch. The Ghostty sources pinned by opencode-pty still build with

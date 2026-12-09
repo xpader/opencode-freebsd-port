@@ -44,6 +44,8 @@ BRANCH = """  if (process.platform === "freebsd") {
   }
 """
 
+# The renderer-thread guard below is dead code since OpenTUI 0.9 (the bundle
+# no longer contains `useThread`), kept only so 0.8.x-era trees still patch.
 # Upstream disables the native renderer thread on Linux because it is
 # unreliable; on FreeBSD it deadlocks (the TUI freezes after the first render),
 # so force it off there too.  The bundle keeps the guard and the assignment on

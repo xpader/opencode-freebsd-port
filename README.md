@@ -2,9 +2,10 @@
 
 Build scripts and patches to produce a **self-contained [opencode](https://github.com/anomalyco/opencode)
 executable for FreeBSD**, built from the upstream sources of a given release.
-The result is a single ~230 MB binary with the web UI, the OpenTUI terminal
-renderer, the fff fuzzy file finder and the PTY daemon all embedded — the same
-artifact shape as the official Linux/macOS builds.
+The result is a single self-contained binary with the Rune Web UI (wasm32
+archive), the OpenTUI terminal renderer, the fff fuzzy file finder and the PTY
+daemon all embedded — the same artifact shape as the official Linux/macOS
+builds.
 
 The FreeBSD ports tree carries opencode (misc/opencode) but lags behind
 upstream, and opencode itself publishes no FreeBSD binaries. This repo is the
@@ -12,8 +13,8 @@ gap filler: it builds any pinned release on a FreeBSD machine with the tools
 listed below, and its `files/` are kept in FreeBSD port style so they can be
 fed back into the port.
 
-Current pins: **opencode v2.4.6**, OpenTUI 0.9.13, fff 0.10.5,
-opencode-pty 0.6.0, Ghostty `ab0b9da9e88f`.
+Current pins: **opencode v2.6.3**, OpenTUI 0.9.18, fff 0.10.5,
+opencode-pty 0.6.1, Ghostty `ab0b9da9e88f`.
 
 ## Quick start
 
@@ -29,13 +30,14 @@ Requirements:
 | FreeBSD | 14+ | tested on 15.1-RELEASE amd64 |
 | git | any | |
 | bun | >= 1.4.4 | the official upstream binary works; `bun:ffi` is functional |
-| zig | 0.16.0 | `pkg install zig`; drives the Ghostty sources. OpenTUI 0.9.x asks for zig 0.17.1 in its `build.zig.zon` (the exact-match check is gone): build.sh uses `$ZIG17` if set, else `~/.local/apps/zig/0.17.1/zig`, else downloads the official FreeBSD build into `tools/` |
-| rust + cargo | any recent | for opencode-pty and fff |
-| python3 | 3.x | for the setup scripts |
+| zig | 0.16.0, 0.17.0, 0.17.1 | system 0.16 (`pkg install zig`) builds the Ghostty sources. OpenTUI 0.9.x asks for zig 0.17.1 in its `build.zig.zon`: build.sh uses `$ZIG17` if set, else `~/.local/apps/zig/0.17.1/zig`, else downloads the official FreeBSD build into `tools/`. Rune's terminal wasm build wants Zig 0.17.x; build-rune-web.py picks `~/.local/apps/zig/0.17.0/zig` when present, else set `$ZIG` to a 0.17.x build |
+| rust + cargo | **1.99.1** (rustup) | upstream `packages/desktop/rust-toolchain.toml` pins 1.99.1 for the Rune Web workspace (Cargo 1.99 is required for workspace-member `default-features = false`); `packages/process-daemon/rust-toolchain.toml` pins 1.90.0 and rustup fetches it for opencode-pty. Install with `rustup toolchain install 1.99.1 --target wasm32-unknown-unknown --component rustfmt --component clippy` |
+| wasm-bindgen-cli | 0.2.129 | must match `packages/desktop/Cargo.lock`; install with `cargo install wasm-bindgen-cli --version 0.2.129 --locked` (installs to `~/.cargo/bin`) |
+| python3 | 3.x | for the setup scripts and `files/build-rune-web.py` |
 
-Disk: ~6 GB free for `work/` and caches. First build takes a while (Ghostty +
-Rust + Zig release builds); subsequent steps are stamped and skipped. Delete
-`work/` to force a rebuild.
+Disk: ~10 GB free for `work/` and Rust/Zig/bun caches. First build takes a
+while (Ghostty + Rust + Zig + Rune Web wasm32 release builds); subsequent steps
+are stamped and skipped. Delete `work/` to force a rebuild.
 
 Runtime: **install ripgrep** (`pkg install ripgrep`). opencode resolves its
 ripgrep through a system `rg` first, then a bundled download — and the bundled
@@ -67,14 +69,20 @@ Install the binary wherever you like, e.g. `cp stage/opencode ~/.local/bin/`.
      JS loaders to resolve them;
    - after this point `bun install` must never run again — it would prune
      the manual additions.
-7. Compiles the CLI with `bun run script/build.ts --skip-install` into a
-   single executable (`bun build --compile`) and copies it to `stage/`.
+7. Builds the Rune Web UI (wasm32) with `files/build-rune-web.py`, which
+   mirrors upstream's `packages/desktop/scripts/web.ps1` release pipeline:
+   compiles `opencode-web` plus the mermaid/spell/terminal wasm guests and the
+   native `rune-cli` wasm splitter, runs `wasm-bindgen`, the warm-up table and
+   chunk splitting, stages fonts/locales/icons/plugin bytecode packs and
+   generates the page shell into `packages/desktop/target/web`.
+8. Compiles the CLI with `bun run script/build.ts --skip-install` into a
+   single executable (`bun build --compile`) embedding the Rune Web archive
+   and copies it to `stage/`.
 
 ## The patches in `files/`
 
 | file | purpose |
 |------|---------|
-| `patch-packages_app_vite.js` | **bug fix:** disable Solid's template validation in the web UI build (it spins on FreeBSD/aarch64) |
 | `patch-packages_cli_script_build.ts` | teach the CLI build script the freebsd targets (no @parcel/watcher package exists, so the binding is a stub; Iroh has no FreeBSD package, so it is marked unavailable; bun emits no bytecode there) |
 | `patch-packages_core_src_config_discovery.ts` | read the system config from `/usr/local/etc/opencode`, per hier(7) |
 | `patch-packages_cli_script_opencode-pty.ts` | accept freebsd in the PTY-embed whitelist |
@@ -84,7 +92,7 @@ Install the binary wherever you like, e.g. `cp stage/opencode ~/.local/bin/`.
 | `opentui-freebsd-targets.patch` | freebsd targets in OpenTUI's `build.zig` + enable the Ghostty VT backend |
 | `ghostty-zig-0.16-std.patch` | rename `trimRight/trimLeft` -> `trimEnd/trimStart` for Zig 0.16 |
 | `setup-opentui-freebsd.py`, `setup-fff-freebsd.py` | create the platform packages and patch the bundled JS |
-| `webui-wasm-package.json` | WASM fallback deps for the web UI's native bindings, with `@napi-rs/wasm-runtime` pinned to match rolldown's copy (arm64 only, see below) |
+| `build-rune-web.py` | build the Rune Web wasm32 bundle without needing PowerShell (`web.ps1` equivalent) |
 
 ### The two runtime bugs
 
@@ -133,16 +141,17 @@ Useful environment overrides for `build.sh`: `WORK=`, `STAGE=`, `CACHE=`
    across releases; the `patch-*` files apply with `patch -p0 -d work/opencode`.
 3. Regenerate drifted patches with
    `git -C work/opencode diff --no-prefix -- <path>` while the tree is patched.
+4. v2.6.x is the OpenCode (Rune) rewrite: the old Solid/Vite `packages/app`
+   web UI was removed (dropping the old `patch-packages_app_vite.js` workaround)
+   and the browser client is now the Rust `packages/desktop` wasm32 workspace.
+   Keep Rust 1.99.1 + wasm32 + wasm-bindgen-cli 0.2.129 in sync with
+   `packages/desktop/rust-toolchain.toml` and `Cargo.lock` when bumping.
 
 ## arm64 notes (untested)
 
-The pipeline is arch-parametrised and OpenTUI/fff/pty build for aarch64 the
-same way, but the web UI's native Rust bindings (lightningcss, rolldown,
-tailwind-oxide) have no `freebsd-arm64` npm builds. Fallback to the WASM
-variants: `bun install` in a scratch dir with `files/webui-wasm-package.json`
-and create a `lightningcss-freebsd-arm64` shim package whose `index.js` is
-`module.exports = require("lightningcss-wasm")`. None of this is needed on
-amd64, where the native binding packages install directly from npm.
+The native pipeline is arch-parametrised (OpenTUI, fff and opencode-pty build
+for aarch64 the same way), while the Rune Web UI is compiled to wasm32 and is
+arch-independent. The arm64 path has not been exercised on FreeBSD yet.
 
 ## Feeding the FreeBSD port
 

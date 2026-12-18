@@ -15,7 +15,7 @@ server still listens on all interfaces.
 
 --- packages/cli/src/services/service-registration.ts.orig
 +++ packages/cli/src/services/service-registration.ts
-@@ -24,7 +24,7 @@ export const register = Effect.fnUntraced(function* (options: {
+@@ -25,7 +25,7 @@
    const info = {
      id: options.id,
      version: OPENCODE_VERSION,
@@ -24,7 +24,7 @@ server still listens on all interfaces.
      pid: process.pid,
      password: options.password,
    }
-@@ -77,3 +77,13 @@ export const register = Effect.fnUntraced(function* (options: { {
+@@ -78,3 +78,13 @@
      Effect.ignore,
    )
  })

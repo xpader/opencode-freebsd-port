@@ -14,7 +14,7 @@ protection that the lang/bun port applies to bun itself.
 
 --- packages/cli/src/heap.ts.orig
 +++ packages/cli/src/heap.ts
-@@ -4,7 +4,9 @@ import { Effect, Queue } from "effect"
+@@ -4,7 +4,9 @@
  
  export const listen = Effect.gen(function* () {
    const global = yield* Global.Service

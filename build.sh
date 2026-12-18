@@ -16,17 +16,24 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")" && pwd)
+REAL_HOME=${HOME:-/home/pader}
+RUSTUP_HOME=${RUSTUP_HOME:-$REAL_HOME/.rustup}
+# Rust toolchain is installed per-user with rustup (default ~/.cargo/bin).
+if [ -d "$REAL_HOME/.cargo/bin" ]; then
+  PATH="$REAL_HOME/.cargo/bin:$PATH"
+  export PATH
+fi
 WORK=${WORK:-$ROOT/work}
 STAGE=${STAGE:-$ROOT/stage}
 CACHE=${CACHE:-$ROOT/distfiles/bun-cache}
 STAMPS=$WORK/.stamps
 
 # Pinned sources.
-OPENCODE_TAG=v2.4.6
-OPENTUI_REV=81983f305f5300dbd906ccdb05cd4161128acfbe # v0.9.13
+OPENCODE_TAG=v2.6.3
+OPENTUI_REV=514532afbe14fa133a3ad3ec381d7d5053b72e52 # v0.9.18
 FFF_REV=459ebcdbdba094843fe5339a1a7f7dae4ced2d82     # v0.10.5
 GHOSTTY_REV=ab0b9da9e88fcb4b0533a1854e84628f663930af
-OPENTUI_VERSION=0.9.13
+OPENTUI_VERSION=0.9.18
 FFF_VERSION=0.10.5
 OPENCODE_VERSION=${OPENCODE_TAG#v}
 
@@ -105,7 +112,6 @@ if ! have patches; then
   apply_patch "$ROOT/files/ghostty-zig-0.16-std.patch" "$WORK/ghostty" 1
   apply_patch "$ROOT/files/opentui-freebsd-targets.patch" "$WORK/opentui" 0
   for p in \
-    patch-packages_app_vite.js \
     patch-packages_cli_script_build.ts \
     patch-packages_cli_script_opencode-pty.ts \
     patch-packages_cli_src_heap.ts \
@@ -118,12 +124,12 @@ if ! have patches; then
   done_step patches
 fi
 
-# opencode-pty 0.6.0: the daemon binary embedded into the CLI. Its build
+# opencode-pty 0.6.1: the daemon binary embedded into the CLI. Its build
 # script requires a Ghostty git checkout with HEAD at the pinned revision.
 if ! have pty; then
   log "building opencode-pty (cargo release, needs the Ghostty Zig sources)"
   (cd "$WORK/opencode/packages/process-daemon" &&
-    env HOME="$WORK" \
+    env HOME="$WORK" RUSTUP_HOME="$RUSTUP_HOME" \
       GHOSTTY_SOURCE_DIR="$WORK/ghostty" \
       OPENCODE_ZIG_CPU=baseline \
       ZIG_GLOBAL_CACHE_DIR="$WORK/zig-pty-cache" \
@@ -152,7 +158,8 @@ fi
 # fff: the fuzzy file finder shared library (libfff_c.so).
 if ! have fff; then
   log "building fff native library (cargo release)"
-  (cd "$WORK/fff" && cargo build --release --locked -p fff-c)
+  (cd "$WORK/fff" &&
+    env HOME="$WORK" RUSTUP_HOME="$RUSTUP_HOME" cargo build --release --locked -p fff-c)
   [ -f "$WORK/fff/target/release/libfff_c.so" ] || { echo "error: libfff_c.so not built" >&2; exit 1; }
   done_step fff
 fi
@@ -183,7 +190,16 @@ if ! have node_modules; then
   done_step node_modules
 fi
 
-# The CLI: one ~227 MB executable embedding the web UI, TUI renderer, fff and
+# Rune Web UI: the browser client embedded into the CLI as a wasm32 archive.
+# Upstream builds it via packages/desktop/scripts/web.ps1 (PowerShell); the
+# helper mirrors that release pipeline with cargo/wasm-bindgen/Bun directly.
+if ! have web; then
+  log "building Rune Web UI (wasm32 release)"
+  python3 "$ROOT/files/build-rune-web.py" "$WORK" "$OPENCODE_VERSION"
+  done_step web
+fi
+
+# The CLI: one ~200 MB executable embedding the web UI, TUI renderer, fff and
 # the PTY daemon.
 if ! have cli; then
   log "compiling the opencode CLI (freebsd-$ARCH)"
@@ -193,6 +209,7 @@ if ! have cli; then
       OPENCODE_VERSION="$OPENCODE_VERSION" \
       OPENCODE_TARGET="freebsd-$ARCH" \
       OPENCODE_PTY_BIN="$WORK/opencode/packages/process-daemon/target/release/opencode-pty" \
+      OPENCODE_WEB_DIR="$WORK/opencode/packages/desktop/target/web" \
       bun run script/build.ts --skip-install --outdir=dist)
   BIN="$WORK/opencode/packages/cli/dist/cli-freebsd-$ARCH/bin/opencode"
   [ -f "$BIN" ] || { echo "error: CLI binary not built" >&2; exit 1; }

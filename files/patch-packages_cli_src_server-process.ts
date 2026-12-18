@@ -13,7 +13,7 @@ URL; the bind address itself is untouched.
 
 --- packages/cli/src/server-process.ts.orig
 +++ packages/cli/src/server-process.ts
-@@ -217,7 +217,8 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
+@@ -237,7 +237,8 @@
  })
  
  function serviceURL(hostname: string, port: number) {

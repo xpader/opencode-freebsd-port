@@ -4,7 +4,7 @@ Upstream's target list only covers linux, darwin and win32, and its per-target
 plugins assume native @parcel/watcher, Iroh and bytecode support, none of
 which exists on FreeBSD:
 
-  * add the freebsd arm64/x64 targets so `--target=opencode-freebsd-<arch>`
+  * add the freebsd arm64/x64 targets so `OPENCODE_TARGET=freebsd-<arch>`
     resolves and `Bun.build({ compile: { target: "bun-freebsd-<arch>" } })`
     produces a FreeBSD executable;
   * degrade the parcel-watcher binding to a stub on FreeBSD (there is no
@@ -17,7 +17,7 @@ which exists on FreeBSD:
 
 --- packages/cli/script/build.ts.orig
 +++ packages/cli/script/build.ts
-@@ -55,6 +55,8 @@
+@@ -58,6 +58,8 @@
    { os: "win32", arch: "arm64" },
    { os: "win32", arch: "x64" },
    { os: "win32", arch: "x64", avx2: false },
@@ -26,7 +26,7 @@ which exists on FreeBSD:
  ]
  
  const targets =
-@@ -159,16 +161,17 @@
+@@ -176,16 +178,17 @@
    const parcelWatcherPlugin: BunPlugin = {
      name: "parcel-watcher-binding",
      setup(build) {
@@ -49,7 +49,7 @@ which exists on FreeBSD:
        ? undefined
        : `@number0/iroh-${item.os}-${item.arch}${item.os === "linux" ? `-${item.abi === "musl" ? "musl" : "gnu"}` : item.os === "win32" ? "-msvc" : ""}`
    const irohBindingPlugin: BunPlugin = {
-@@ -201,7 +204,7 @@
+@@ -219,7 +222,7 @@
      external: ["node-gyp"],
      format: "esm",
      minify: true,

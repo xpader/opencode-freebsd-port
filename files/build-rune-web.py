@@ -11,10 +11,15 @@ Usage:
 
 Environment:
   OPENCODE_WEB_FAST=1   skip Binaryen wasm-opt and Brotli precompression
-                        (the release-wasm build still uses thin LTO)
+                        (the release-wasm build still uses thin LTO; finalize
+                        runs with RUNE_SPLIT_SKIP_BROTLI=1 like upstream)
   OPENCODE_WEB_NO_SPLIT=1  do not split the wasm into lazy chunks
   OPENCODE_WEB_RESUME=1    reuse an existing target/web.next after the wasm
                            split finished but asset staging failed
+
+Note: the full-release extra passes (Binaryen wasm-opt -Oz --converge with
+the feature-reduced flag set, and the final .br precompression) are not
+implemented here; this helper always drives the upstream fast-release path.
 
 Requirements (from upstream):
   - Rust 1.99.1 with wasm32-unknown-unknown (rustup: channel in
@@ -26,13 +31,14 @@ Requirements (from upstream):
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 WORK = Path(sys.argv[1]).resolve()
-VERSION = sys.argv[2] if len(sys.argv) > 2 else "2.6.3"
+VERSION = sys.argv[2] if len(sys.argv) > 2 else "2.6.7"
 
 ROOT = WORK.parent
 REAL_HOME = Path(os.environ.get("HOME", str(Path.home())))
@@ -193,6 +199,38 @@ for (const file of process.argv.slice(1)) {
     run_js([JS, "-e", script, *[str(f) for f in files]])
 
 
+def chunk_name_res():
+    # Mirrors web.ps1's $splitMainRe / $splitChunkRe safety checks.
+    return (
+        re.compile(r"^[a-z0-9][a-z0-9_-]*\.wasm$"),
+        re.compile(r"^[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)?\.[0-9a-f]{12}\.wasm$"),
+    )
+
+
+def manifest_chunk_rels(manifest_path: Path) -> tuple[str, list[str]]:
+    """Read a split-manifest.json and return (main_rel, chunk_rels) with name checks."""
+    main_re, chunk_re = chunk_name_res()
+    manifest = json.loads(manifest_path.read_text())
+    main_rel = str(manifest["main"]["file"])
+    if not main_re.fullmatch(main_rel):
+        raise SystemExit(f"error: unsafe main filename in {manifest_path}: {main_rel!r}")
+    if not (manifest_path.parent / main_rel).is_file():
+        raise SystemExit(f"error: split did not emit main wasm: {manifest_path.parent / main_rel}")
+    rels = []
+    shared = manifest.get("shared")
+    if isinstance(shared, dict) and shared.get("file"):
+        rels.append(str(shared["file"]))
+    for ch in manifest.get("chunks") or []:
+        if isinstance(ch, dict) and ch.get("file"):
+            rels.append(str(ch["file"]))
+    for rel in rels:
+        if not chunk_re.fullmatch(rel):
+            raise SystemExit(f"error: unsafe split chunk filename in {manifest_path}: {rel!r}")
+        if not (manifest_path.parent / rel).is_file():
+            raise SystemExit(f"error: missing split chunk emitted by rune split: {manifest_path.parent / rel}")
+    return main_rel, rels
+
+
 def publish_split_manifest(manifest_path: Path, next_dir: Path):
     script = r"""
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
@@ -239,6 +277,92 @@ def copy_split_outputs(manifest_path: Path, split_stage: Path, next_dir: Path, r
         raise SystemExit(f"error: {chunk_loader} is missing")
     shutil.copyfile(chunk_loader, next_dir / "chunk-loader.js")
     shutil.rmtree(split_stage)
+
+
+def verify_plugin_packs(plugins_out: Path, plugin_index: Path, js_builtins: Path):
+    """Cross-check staged plugin packs (mirrors web.ps1's verifyPacksScript, minus the
+    -SkipCargo sidecar mode we never use): index.json vs PSBC_PACKS in js_builtins.rs,
+    pack structure (PSBP magic, version, module bounds) and FNV-1a hashes."""
+    script = r"""
+const fs = require('node:fs'), p = require('node:path');
+const [stagedDir, indexPath, builtinsPath] = process.argv.slice(1);
+const MAX_PACK_BYTES = 4 * 1024 * 1024;
+const MAX_PACK_MODULES = 1024;
+const FNV_OFFSET = 0xcbf29ce484222325n;
+const FNV_PRIME = 0x0100000001b3n;
+const MASK64 = 0xffffffffffffffffn;
+const ID_RE = /^[a-z][a-z0-9-]{0,63}$/;
+const fail = (msg) => { console.error('web plugin packs verify failed: ' + msg); process.exit(1); };
+const fnv64 = (buf) => {
+  let h = FNV_OFFSET;
+  for (let i = 0; i < buf.length; i++) h = ((h ^ BigInt(buf[i])) * FNV_PRIME) & MASK64;
+  return h.toString(16).padStart(16, '0');
+};
+const index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+if (!Array.isArray(index) || index.length === 0) fail('index.json must be a non-empty array');
+const builtins = fs.readFileSync(builtinsPath, 'utf8');
+const blockMatch = builtins.match(/pub static PSBC_PACKS:\s*&\[\(&str,\s*&str\)\]\s*=\s*&\[([\s\S]*?)\r?\n\];/);
+if (!blockMatch) fail('PSBC_PACKS not found in ' + builtinsPath);
+const embedded = new Map();
+for (const m of blockMatch[1].matchAll(/\("([^"]+)",\s*"([0-9a-f]{16})"\)/g)) {
+  if (embedded.has(m[1])) fail('duplicate PSBC_PACKS entry: ' + m[1]);
+  embedded.set(m[1], m[2]);
+}
+const expectedFiles = new Set();
+const seenIds = new Set();
+const verified = new Map();
+for (const entry of index) {
+  if (!entry || typeof entry.id !== 'string' || typeof entry.file !== 'string' || typeof entry.hash !== 'string') {
+    fail('malformed index.json entry');
+  }
+  if (!ID_RE.test(entry.id)) fail('invalid plugin id: ' + entry.id);
+  if (!/^[0-9a-f]{16}$/.test(entry.hash)) fail('invalid hash for ' + entry.id + ': ' + entry.hash);
+  if (entry.file !== `${entry.id}.psbcpack`) {
+    fail('invalid file name for ' + entry.id + ': expected ' + entry.id + '.psbcpack, got ' + entry.file);
+  }
+  if (seenIds.has(entry.id)) fail('duplicate index.json id: ' + entry.id);
+  seenIds.add(entry.id);
+  if (expectedFiles.has(entry.file)) fail('duplicate index.json file: ' + entry.file);
+  if (embedded.get(entry.id) !== entry.hash) {
+    fail('index.json hash mismatch vs PSBC_PACKS for ' + entry.id + ' (index=' + entry.hash + ', psbc_packs=' + embedded.get(entry.id) + ')');
+  }
+  expectedFiles.add(entry.file);
+  const full = p.join(stagedDir, entry.file);
+  if (!fs.existsSync(full)) fail('missing staged pack: ' + entry.file);
+  const buf = fs.readFileSync(full);
+  if (buf.length < 12 || buf.length > MAX_PACK_BYTES) fail(entry.file + ' size out of bounds: ' + buf.length);
+  if (buf.subarray(0, 4).toString('ascii') !== 'PSBP') fail(entry.file + ' bad magic');
+  const version = buf.readUInt32LE(4);
+  if (version !== 1) fail(entry.file + ' unsupported version ' + version);
+  const count = buf.readUInt32LE(8);
+  if (count > MAX_PACK_MODULES) fail(entry.file + ' module count exceeds ' + MAX_PACK_MODULES + ': ' + count);
+  let pos = 12;
+  for (let i = 0; i < count; i++) {
+    if (pos + 4 > buf.length) fail(entry.file + ' truncated path_len');
+    const plen = buf.readUInt32LE(pos); pos += 4;
+    if (pos + plen > buf.length) fail(entry.file + ' truncated path');
+    pos += plen;
+    if (pos + 4 > buf.length) fail(entry.file + ' truncated psbc_len');
+    const blen = buf.readUInt32LE(pos); pos += 4;
+    if (pos + blen > buf.length) fail(entry.file + ' truncated psbc');
+    pos += blen;
+  }
+  if (pos !== buf.length) fail(entry.file + ' has trailing bytes');
+  const actual = fnv64(buf);
+  if (actual !== entry.hash) fail(entry.file + ' FNV-1a mismatch (expected=' + entry.hash + ', actual=' + actual + ')');
+  verified.set(entry.id, actual);
+}
+if (embedded.size !== seenIds.size) {
+  fail('PSBC_PACKS count (' + embedded.size + ') != index.json count (' + seenIds.size + ')');
+}
+const actualFiles = fs.readdirSync(stagedDir).sort();
+for (const f of actualFiles) {
+  if (!expectedFiles.has(f)) fail('unexpected extra file in staged plugins/: ' + f);
+}
+if (actualFiles.length !== expectedFiles.size) fail('staged file count mismatch');
+console.log('web plugin packs: verified ' + actualFiles.length + ' files against index.json and PSBC_PACKS');
+"""
+    run_js([JS, "-e", script, str(plugins_out), str(plugin_index), str(js_builtins)])
 
 
 def main():
@@ -370,6 +494,7 @@ def main():
             cargo_args += [
                 "--config", "profile.release.package.zeno.opt-level=3",
                 "--config", "profile.release.package.rune-paint.opt-level=3",
+                "--config", "profile.release.package.rune-cpu-boot.opt-level=3",
                 "--config", 'profile.release.opt-level="z"',
                 "--config", 'profile.release.lto="thin"',
                 "--config", "profile.release.codegen-units=16",
@@ -436,22 +561,12 @@ def main():
             split_stage.mkdir()
             log("splitting wasm into main module + lazy chunks")
             run([str(rune_cli), "split", str(wasm), "--out-dir", str(split_stage), "--pre-opt"])
-            manifest = json.loads((split_stage / "split-manifest.json").read_text())
-            main_rel = manifest["main"]["file"]
-            if not main_rel.endswith(".wasm") or "/" in main_rel or "\\" in main_rel:
-                raise SystemExit(f"error: unsafe main filename: {main_rel!r}")
+            main_rel, chunk_rels = manifest_chunk_rels(split_stage / "split-manifest.json")
             main_stage = split_stage / main_rel
-            chunk_rels = []
-            shared = manifest.get("shared")
-            if isinstance(shared, dict) and shared.get("file"):
-                chunk_rels.append(shared["file"])
-            for ch in manifest.get("chunks") or []:
-                if isinstance(ch, dict) and ch.get("file"):
-                    chunk_rels.append(ch["file"])
 
             log("wasm-bindgen main module")
             run([
-                "wasm-bindgen", "--target", "web", "--keep-lld-exports",
+                "wasm-bindgen", "--target", "web", "--keep-lld-exports", "--no-typescript",
                 "--out-dir", str(next_dir), "--out-name", "app", str(main_stage),
             ])
 
@@ -464,14 +579,20 @@ def main():
                     str(next_dir / "app_bg.wasm"), str(DESKTOP / "apps" / "web" / "warm.txt")])
 
             shutil.copyfile(next_dir / "app_bg.wasm", main_stage)
-            run([str(rune_cli), "split", "--finalize-manifest", str(split_stage)])
+            finalize_env = {}
+            if FAST and "RUNE_SPLIT_SKIP_BROTLI" not in os.environ:
+                # web.ps1 sets this for fast-release; the pinned Rune honors it and skips
+                # its Brotli-11 chunk pass inside --finalize-manifest.
+                finalize_env["RUNE_SPLIT_SKIP_BROTLI"] = "1"
+            run([str(rune_cli), "split", "--finalize-manifest", str(split_stage)], env=finalize_env)
             shutil.copyfile(main_stage, next_dir / "app_bg.wasm")
             # finalize renames chunks (their hashes change); read the rewritten manifest.
+            _, _ = manifest_chunk_rels(split_stage / "split-manifest.json")
             copy_split_outputs(split_stage / "split-manifest.json", split_stage, next_dir, rune_root)
         else:
             log("wasm-bindgen full module (no split)")
             run([
-                "wasm-bindgen", "--target", "web",
+                "wasm-bindgen", "--target", "web", "--no-typescript",
                 "--out-dir", str(next_dir), "--out-name", "app", str(wasm),
             ])
             log("appending warm-up table (web-warm.mjs)")
@@ -484,7 +605,7 @@ def main():
     (next_dir / "fonts").mkdir(parents=True, exist_ok=True)
     for f in glob.glob(str(DESKTOP / "apps" / "web" / "fonts" / "*.woff2")):
         shutil.copyfile(f, next_dir / "fonts" / os.path.basename(f))
-    for pattern in ("CommitMono-*.otf", "*-LICENSE.txt", "OpenMono-OFL.txt"):
+    for pattern in ("*-LICENSE.txt", "OpenMono-OFL.txt"):
         for f in glob.glob(str(DESKTOP / "apps" / "desktop" / "assets" / "fonts" / pattern)):
             shutil.copyfile(f, next_dir / "fonts" / os.path.basename(f))
 
@@ -557,6 +678,7 @@ def main():
             raise SystemExit(f"error: missing web plugin pack: {src}")
         shutil.copyfile(src, plugins_out / pack_file)
     log(f"staged {len(entries)} web plugin packs")
+    verify_plugin_packs(plugins_out, plugin_index, js_builtins)
 
     # Generate index.html + boot.js/warm.js/sw.js page shell.
     log("generating page shell (web-page.mjs)")

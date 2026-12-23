@@ -13,7 +13,7 @@ gap filler: it builds any pinned release on a FreeBSD machine with the tools
 listed below, and its `files/` are kept in FreeBSD port style so they can be
 fed back into the port.
 
-Current pins: **opencode v2.6.3**, OpenTUI 0.9.18, fff 0.10.5,
+Current pins: **opencode v2.6.7**, OpenTUI 0.9.18, fff 0.10.5,
 opencode-pty 0.6.1, Ghostty `ab0b9da9e88f`.
 
 ## Quick start

@@ -29,7 +29,7 @@ CACHE=${CACHE:-$ROOT/distfiles/bun-cache}
 STAMPS=$WORK/.stamps
 
 # Pinned sources.
-OPENCODE_TAG=v2.6.3
+OPENCODE_TAG=v2.6.7
 OPENTUI_REV=514532afbe14fa133a3ad3ec381d7d5053b72e52 # v0.9.18
 FFF_REV=459ebcdbdba094843fe5339a1a7f7dae4ced2d82     # v0.10.5
 GHOSTTY_REV=ab0b9da9e88fcb4b0533a1854e84628f663930af
